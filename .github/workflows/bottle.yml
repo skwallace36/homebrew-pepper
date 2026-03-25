@@ -1,0 +1,80 @@
+name: Build and Upload Bottles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Formula version to bottle (e.g. 0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  bottle:
+    name: Build bottle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: macos-15        # Apple Silicon (arm64)
+            artifact: arm64_sequoia
+          - os: macos-13        # Intel (x86_64)
+            artifact: ventura
+
+    steps:
+      - name: Set up Homebrew
+        uses: homebrew/actions/setup-homebrew@main
+
+      - name: Tap this repo
+        run: brew tap skwallace36/pepper https://github.com/skwallace36/homebrew-pepper
+
+      - name: Install formula (build-bottle mode)
+        run: brew install --build-bottle skwallace36/pepper/pepper
+
+      - name: Build bottle
+        run: |
+          brew bottle skwallace36/pepper/pepper
+          ls -1 *.bottle.tar.gz
+
+      - name: Upload bottle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bottle-${{ matrix.artifact }}
+          path: "*.bottle.tar.gz"
+
+  upload-bottles:
+    name: Upload bottles to release
+    runs-on: ubuntu-latest
+    needs: bottle
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all bottle artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: bottles/
+          merge-multiple: true
+
+      - name: Upload bottles to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          gh release upload "$TAG" bottles/*.bottle.tar.gz --clobber
+
+      - name: Update formula with bottle SHA256s
+        run: |
+          cd bottles
+          for bottle in *.bottle.tar.gz; do
+            SHA=$(shasum -a 256 "$bottle" | awk '{print $1}')
+            # Extract platform from filename: pepper--0.1.0.arm64_sequoia.bottle.tar.gz
+            PLATFORM=$(echo "$bottle" | grep -oE '\.(arm64_[a-z]+|[a-z]+)\.' | tr -d '.')
+            echo "$PLATFORM: $SHA"
+          done
+          echo ""
+          echo "Add the above to Formula/pepper.rb bottle do block."
+          echo "Run: brew pr-publish or update the formula manually."
